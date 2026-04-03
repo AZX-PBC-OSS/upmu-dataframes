@@ -1,0 +1,3 @@
+[submodule "vendor/pmu_event_library"]
+	path = vendor/pmu_event_library
+	url = https://github.com/LBNL-ETA/pmu_event_library

@@ -1,0 +1,8 @@
+# Ignore downloaded gzip files
+*.gz
+
+# Ignore extracted data (if any subdirectories are created)
+*/
+*.csv
+*.data
+*.bin
