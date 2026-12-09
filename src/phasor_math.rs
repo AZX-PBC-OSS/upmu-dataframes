@@ -98,23 +98,42 @@ pub fn derive_rocof(freq_deviations: &[f32], sample_rate_hz: f32) -> Vec<f32> {
     rocof
 }
 
+/// Derive frequency deviation from a wrapped phase sample and the previous unwrapped phase.
+///
+/// The phase step must be within half a turn to be identifiable from adjacent samples.
+/// Feed the returned unwrapped phase into the next call as the previous phase.
 pub fn derive_frequency_sample(
     current_angle_rad: f32,
     prev_unwrapped_angle_rad: f32,
     sample_rate_hz: f32,
     f_nominal: f32,
 ) -> (f32, f32) {
-    let delta_angle = current_angle_rad - prev_unwrapped_angle_rad;
     let pi = std::f32::consts::PI;
+    let tau = std::f32::consts::TAU;
+    let previous_wrapped = if prev_unwrapped_angle_rad.is_finite() {
+        let remainder = prev_unwrapped_angle_rad % tau;
+        if remainder > pi {
+            remainder - tau
+        } else if remainder < -pi {
+            remainder + tau
+        } else {
+            remainder
+        }
+    } else {
+        prev_unwrapped_angle_rad
+    };
 
-    let mut corrected_delta = delta_angle;
-    if delta_angle > pi + UNWRAP_EPSILON {
-        corrected_delta = delta_angle - 2.0 * pi;
+    let delta_angle = current_angle_rad - previous_wrapped;
+    let correction = if delta_angle > pi + UNWRAP_EPSILON {
+        -tau
     } else if delta_angle < -pi - UNWRAP_EPSILON {
-        corrected_delta = delta_angle + 2.0 * pi;
-    }
+        tau
+    } else {
+        0.0
+    };
+    let corrected_delta = delta_angle + correction;
 
-    let f_abs = corrected_delta * sample_rate_hz / (2.0 * pi);
+    let f_abs = corrected_delta * sample_rate_hz / tau;
     let freq_deviation = f_abs - f_nominal;
     let unwrapped_current = prev_unwrapped_angle_rad + corrected_delta;
 
@@ -404,6 +423,51 @@ mod tests {
                 v,
                 s
             );
+        }
+    }
+    #[test]
+    fn test_streaming_frequency_across_multiple_turns() {
+        let tau = std::f32::consts::TAU;
+        let pi = std::f32::consts::PI;
+        for increment in [0.73_f32, -0.73] {
+            let exact: Vec<_> = (0..256).map(|i| 0.18 + increment * i as f32).collect();
+            let angles: Vec<_> = exact
+                .iter()
+                .map(|angle| (angle + pi).rem_euclid(tau) - pi)
+                .collect();
+            let vector = derive_frequency(&angles, SAMPLE_RATE_120HZ, F_NOMINAL_60HZ);
+            let expected = increment * SAMPLE_RATE_120HZ / tau - F_NOMINAL_60HZ;
+            let mut previous = angles[0];
+
+            for i in 1..angles.len() {
+                let (frequency, unwrapped) =
+                    derive_frequency_sample(angles[i], previous, SAMPLE_RATE_120HZ, F_NOMINAL_60HZ);
+                assert!(
+                    (frequency - expected).abs() < 0.002,
+                    "sample {i}, step {increment}: {frequency} vs {expected}"
+                );
+                assert!(
+                    (frequency - vector[i]).abs() < 0.002,
+                    "sample {i}, step {increment}: {frequency} vs {}",
+                    vector[i]
+                );
+                assert!(
+                    (unwrapped - exact[i]).abs() < 0.0001,
+                    "sample {i}, step {increment}: {unwrapped} vs {}",
+                    exact[i]
+                );
+                previous = unwrapped;
+            }
+        }
+    }
+
+    #[test]
+    fn test_streaming_frequency_preserves_half_turn_ties() {
+        let pi = std::f32::consts::PI;
+        for direction in [1.0_f32, -1.0] {
+            let (frequency, angle) = derive_frequency_sample(direction * pi, 0.0, 2.0, 0.0);
+            assert_eq!(frequency, direction);
+            assert_eq!(angle, direction * pi);
         }
     }
 }
